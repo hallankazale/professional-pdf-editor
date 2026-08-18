@@ -1,7 +1,8 @@
 {
   "name": "professional-pdf-editor",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "private": true,
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -9,6 +10,9 @@
     "android:add": "npx cap add android",
     "android:sync": "npm run build:android:web && npx cap sync android",
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "desktop:dev": "concurrently -k \"next dev\" \"wait-on http://localhost:3000 && electron .\"",
+    "desktop:web": "cross-env DESKTOP_BUILD=true next build",
+    "desktop:build": "npm run desktop:web && electron-builder --win nsis",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
@@ -33,10 +37,41 @@
     "@types/node": "24.0.14",
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",
+    "concurrently": "^9.2.1",
     "cross-env": "7.0.3",
+    "electron": "^37.2.6",
+    "electron-builder": "^26.0.12",
     "eslint": "9.31.0",
     "eslint-config-next": "15.4.1",
     "typescript": "5.8.3",
-    "vitest": "3.2.4"
+    "vitest": "3.2.4",
+    "wait-on": "^8.0.4"
+  },
+  "build": {
+    "appId": "com.ozorio.professionalpdfeditor",
+    "productName": "Professional PDF Editor",
+    "directories": {
+      "output": "dist-desktop"
+    },
+    "files": [
+      "electron/**/*",
+      "out/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "Professional-PDF-Editor-${version}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   }
 }
