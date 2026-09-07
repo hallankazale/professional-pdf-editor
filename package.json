@@ -12,7 +12,7 @@
     "android:apk": "npm run android:sync && cd android && ./gradlew assembleDebug",
     "desktop:dev": "concurrently -k \"next dev\" \"wait-on http://localhost:3000 && electron .\"",
     "desktop:web": "cross-env DESKTOP_BUILD=true next build",
-    "desktop:build": "npm run desktop:web && electron-builder --win nsis",
+    "desktop:build": "npm run desktop:web && electron-builder --win nsis --publish never",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
