@@ -39,7 +39,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
   const [pdfDocument, setPdfDocument] = useState<PDFDocumentProxy | null>(null);
-  const [activePage, setActivePage] = useState<PDFPageProxy | null>(null);
+  const [renderedPage, setRenderedPage] = useState<{ page: PDFPageProxy; pageNumber: number; scale: number; document: PDFDocumentProxy } | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [pageInput, setPageInput] = useState("1");
   const [scale, setScale] = useState(1);
@@ -60,6 +60,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
   const [isSearching, setIsSearching] = useState(false);
   const [searchCompleted, setSearchCompleted] = useState(false);
 
+  const activePage = renderedPage?.pageNumber === pageNumber && renderedPage.scale === scale && renderedPage.document === pdfDocument && !isLoading ? renderedPage.page : null;
   const totalPages = pdfDocument?.numPages ?? 0;
   const editCount = Object.keys(previewEdits).length;
   const totalOccurrences = searchResults.reduce((total, result) => total + result.occurrences, 0);
@@ -89,7 +90,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
     async function loadDocument(): Promise<void> {
       setIsLoading(true);
       setError(null);
-      setActivePage(null);
+      setRenderedPage(null);
       setSelectedItem(null);
       setPageTextStatus("loading");
       setUndoStack([]);
@@ -139,6 +140,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
     async function renderPage(document: PDFDocumentProxy, canvas: HTMLCanvasElement): Promise<void> {
       try {
         setIsLoading(true);
+        setRenderedPage(null);
         setError(null);
         setSelectedItem(null);
         setPageTextStatus("loading");
@@ -153,14 +155,17 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
         canvas.height = Math.floor(viewport.height * pixelRatio);
         canvas.style.width = `${Math.floor(viewport.width)}px`;
         canvas.style.height = `${Math.floor(viewport.height)}px`;
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
         const renderTask = page.render({
+          background: "#ffffff",
           canvasContext: context,
           viewport,
           transform: pixelRatio === 1 ? undefined : [pixelRatio, 0, 0, pixelRatio, 0, 0],
         });
         renderTaskRef.current = renderTask;
         await renderTask.promise;
-        if (!cancelled) setActivePage(page);
+        if (!cancelled) setRenderedPage({ page, pageNumber, scale, document });
       } catch (renderError) {
         if (renderError instanceof Error && renderError.name === "RenderingCancelledException") return;
         setError("Ocorreu um erro ao renderizar esta página.");
@@ -239,7 +244,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
   }
 
   function applyPreview(nextText: string): void {
-    if (!selectedItem || !selectedEditKey) return;
+    if (!selectedItem || !selectedEditKey || !activePage) return;
     setStatusMessage(null);
     setUndoStack((current) => [...current, clonePreviewState(previewEdits)]);
     setRedoStack([]);
@@ -283,12 +288,12 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
   }
 
   async function handleExportEdits(): Promise<void> {
-    if (isExporting) return;
+    if (isExporting || !pdfDocument) return;
     setIsExporting(true);
     setError(null);
     setStatusMessage(null);
     try {
-      await exportEditedPdf(file, Object.values(previewEdits));
+      await exportEditedPdf(file, Object.values(previewEdits), pdfDocument);
       setStatusMessage("PDF exportado para a pasta de downloads.");
     } catch {
       setError("Não foi possível exportar este PDF.");
@@ -342,7 +347,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
           <button type="button" className="toolbar-button" onClick={handleSaveSession} aria-label="Salvar sessão">
             {editCount ? `Salvar (${editCount})` : "Salvar"}
           </button>
-          <button type="button" className="primary-action" disabled={isExporting} onClick={() => void handleExportEdits()}>
+          <button type="button" className="primary-action" disabled={isExporting || !pdfDocument || isLoading} onClick={() => void handleExportEdits()}>
             {isExporting ? "Exportando…" : "Baixar PDF"}
           </button>
         </div>
@@ -379,6 +384,7 @@ export function PdfViewer({ file, onClose }: PdfViewerProps) {
             <canvas ref={canvasRef} className="pdf-canvas" aria-label={`Página ${pageNumber} do PDF`} />
             <PdfTextLayer
               page={activePage}
+              canvas={activePage ? canvasRef.current : null}
               scale={scale}
               selectedItemId={selectedItem?.id ?? null}
               previewEdits={currentPageEdits}

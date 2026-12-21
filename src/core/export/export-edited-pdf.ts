@@ -9,6 +9,8 @@ import {
   type PDFFont,
 } from "pdf-lib";
 
+import type { PDFDocumentProxy } from "pdfjs-dist";
+import { sampleItemColors } from "@/features/pdf-viewer/pdf-item-colors";
 import type { InspectedTextItem, PdfRgbColor } from "@/features/pdf-viewer/pdf-inspector.types";
 import { createEditedPdfFilename } from "./download-pdf-copy";
 import { savePdfOutput } from "./save-pdf-output";
@@ -108,7 +110,7 @@ function fitTextToWidth(
 }
 
 function safeColor(color: PdfRgbColor | undefined, fallback: PdfRgbColor): PdfRgbColor {
-  if (!color) return fallback;
+  if (!color || ![color.red, color.green, color.blue].every(Number.isFinite)) return fallback;
   return {
     red: Math.min(1, Math.max(0, color.red)),
     green: Math.min(1, Math.max(0, color.green)),
@@ -116,9 +118,52 @@ function safeColor(color: PdfRgbColor | undefined, fallback: PdfRgbColor): PdfRg
   };
 }
 
-export async function exportEditedPdf(file: File, edits: PdfTextEdit[]): Promise<void> {
+/** Re-render original edited pages before sampling; session colours may be stale. */
+async function recoverColors(source: PDFDocumentProxy, edits: PdfTextEdit[]) {
+  const result = new Map<PdfTextEdit, ReturnType<typeof sampleItemColors>>();
+  const groups = new Map<number, PdfTextEdit[]>();
+  for (const edit of edits) {
+    const group = groups.get(edit.pageNumber) ?? [];
+    group.push(edit);
+    groups.set(edit.pageNumber, group);
+  }
+
+  const canvas = globalThis.document.createElement("canvas");
+  try {
+    for (const [pageNumber, group] of groups) {
+      const page = await source.getPage(pageNumber);
+      const base = page.getViewport({ scale: 1 });
+      // One canvas only, with an upper pixel budget for unusually large pages.
+      const renderScale = Math.min(2, Math.sqrt(12_000_000 / (base.width * base.height)));
+      const viewport = page.getViewport({ scale: renderScale });
+      canvas.width = Math.max(1, Math.ceil(viewport.width));
+      canvas.height = Math.max(1, Math.ceil(viewport.height));
+      const context = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+      if (!context) throw new Error("Não foi possível verificar o fundo do PDF.");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: context, viewport, background: "#ffffff" }).promise;
+      for (const edit of group) {
+        const ratio = renderScale / (edit.scale > 0 ? edit.scale : 1);
+        result.set(edit, sampleItemColors(canvas, {
+          left: edit.original.left * ratio,
+          top: edit.original.top * ratio,
+          width: edit.original.width * ratio,
+          height: edit.original.height * ratio,
+        }, viewport.width, viewport.height));
+      }
+    }
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  return result;
+}
+
+export async function exportEditedPdf(file: File, edits: PdfTextEdit[], source: PDFDocumentProxy): Promise<void> {
   const sourceBytes = await file.arrayBuffer();
   const pdfDocument = await PDFDocument.load(sourceBytes, { ignoreEncryption: false });
+  const recoveredColors = await recoverColors(source, edits);
   const embeddedFonts = new Map<StandardFonts, PDFFont>();
 
   async function getFont(fontName: StandardFonts): Promise<PDFFont> {
@@ -139,11 +184,8 @@ export async function exportEditedPdf(file: File, edits: PdfTextEdit[]): Promise
     const width = Math.max(preferredFontSize, edit.original.width / safeScale);
     const height = Math.max(preferredFontSize, edit.original.height / safeScale);
     const y = page.getHeight() - edit.original.top / safeScale - height;
-    const font = await getFont(resolveStandardFont(edit.original));
-    const fitted = fitTextToWidth(font, edit.text, preferredFontSize, width, edit.original.angle);
-    const textColor = safeColor(edit.original.textColor, BLACK);
-    const backgroundColor = safeColor(edit.original.backgroundColor, WHITE);
-    const baselineY = y + Math.max(0, (height - fitted.fontSize) / 2);
+    const sampled = recoveredColors.get(edit);
+    const backgroundColor = safeColor(sampled?.backgroundColor, WHITE);
 
     page.drawRectangle({
       x,
@@ -153,6 +195,13 @@ export async function exportEditedPdf(file: File, edits: PdfTextEdit[]): Promise
       color: rgb(backgroundColor.red, backgroundColor.green, backgroundColor.blue),
       borderWidth: 0,
     });
+
+    // For a deletion, paint only the sampled paper colour; never draw empty text.
+    if (edit.text.length === 0) continue;
+    const font = await getFont(resolveStandardFont(edit.original));
+    const fitted = fitTextToWidth(font, edit.text, preferredFontSize, width, edit.original.angle);
+    const textColor = safeColor(sampled?.textColor, BLACK);
+    const baselineY = y + Math.max(0, (height - fitted.fontSize) / 2);
 
     if (fitted.horizontalScale !== 1) {
       page.pushOperators(pushGraphicsState(), scaleGraphics(fitted.horizontalScale, 1));
